@@ -83,7 +83,19 @@ Le fil rouge : **tout est décrit par du code** (Vagrantfile, scripts, manifests
 │       ├── 15_test_tunnel.sh
 │       ├── 16_install_argocd_cli.sh
 │       └── 17_argocd_cli_test.sh
-├── bonus/                      # squelette (.gitkeep) — GitLab à venir
+├── bonus/
+│   ├── confs/
+│   │   ├── README.md
+│   │   ├── gitlab/
+│   │   │   ├── gitlab-config.yaml
+│   │   │   ├── gitlab-deployment.yaml
+│   │   │   ├── gitlab-ingress.yaml
+│   │   │   ├── gitlab-pvc.yaml
+│   │   │   └── gitlab-service.yaml
+│   │   └── repo/               # contenu du dépôt GitLab local
+│   │       ├── argocd/applications/playground.yaml
+│   │       └── manifests/playground/{deployment,service,ingress}.yaml
+│   └── scripts/                # base 00→17 + GitLab 20→29
 └── cours/                      # notes de cours (hors rendu)
 ```
 
@@ -103,6 +115,11 @@ Pour la **p3** (sur la machine de soutenance, sans Vagrant) :
 - **Docker** (prérequis de K3d)
 - **kubectl**, **k3d**, **Helm** (installés par les scripts `p3/scripts/`)
 - accès Internet : GitHub (dépôt public), Docker Hub (`wil42/playground`), releases Argo CD
+
+Pour le **bonus** (GitLab local) :
+
+- prévoir de la mémoire : GitLab demande ~2.5 Gi (limite 6 Gi) et 21 Gi de disques (PVC) ;
+- `jq` et `openssl` (installés/utilisés par les scripts `bonus/scripts/`).
 
 Remarque : la p1 et la p2 ne nécessitent **pas** `sudo`. Selon la machine, le stockage global de Vagrant (`VAGRANT_HOME`) doit pointer vers un disque suffisamment grand, car les box peuvent être volumineuses.
 
@@ -428,9 +445,9 @@ k3d cluster dev-cluster
 ├── namespace argocd   → Argo CD (UI, controller, repo-server)
 └── namespace dev      → Deployment wil-playground, Service, Ingress
                               │
-                mapping k3d 8080 → 80 (Traefik)
+                mapping k3d 8888 → 80 (Traefik)
                               ▼
-                  http://localhost:8080/
+                  http://localhost:8888/
 ```
 
 ### Structure de `p3/`
@@ -448,7 +465,7 @@ Le dépôt de configuration est la **source de vérité**. Il contient des manif
 | `01_install_kubectl.sh` | installe `kubectl` |
 | `02_install_k3d.sh` | installe `k3d` |
 | `04_install_helm.sh` | installe Helm via snap (outil annexe) |
-| `05_create_dev_cluster.sh` | crée le cluster `dev-cluster` (1 serveur, 2 agents, API 6550, mapping `8080:80`) |
+| `05_create_dev_cluster.sh` | crée le cluster `dev-cluster` (1 serveur, 2 agents, API 6550, mapping `8888:80`) |
 | `10_kubectl_check.sh` | vérifie le contexte, les nœuds, les namespaces et `kube-system` |
 | `11_install_argo_cd.sh` | crée le namespace `argocd`, règle la réconciliation à 45 s et installe Argo CD |
 | `12_launch_argo_cd.sh` | attend que les pods Argo CD soient prêts |
@@ -474,19 +491,14 @@ L'Application pointe vers le dépôt GitHub, chemin `manifests/playground`, name
 ### Accès
 
 - **Argo CD** : `https://localhost:8443` après `14_open_tunnel.sh` (utilisateur `admin`, mot de passe donné par `13_show_password.sh`).
-- **Application** : le mapping k3d expose `8080` sur l'hôte → Traefik (80) → Ingress → Service `playground` (8888) → pod.
+- **Application** : le mapping k3d expose `8888` sur l'hôte → Traefik (80) → Ingress → Service `playground` (8888) → pod.
 
 ```bash
-curl http://localhost:8080/
+curl http://localhost:8888/
 # {"status":"ok", "message": "v1"}
 ```
 
-Variante alignée sur l'exemple du sujet :
-
-```bash
-kubectl -n dev port-forward svc/playground 8888:8888
-curl http://localhost:8888/
-```
+> L'accès direct correspond à l'exemple du sujet (`curl http://localhost:8888/`). Si le port `8888` est déjà pris sur ta machine, change le mapping dans `05_create_dev_cluster.sh`.
 
 ### Passer de `v1` à `v2`
 
@@ -501,7 +513,7 @@ image: wil42/playground:v2
 4. vérifier :
 
 ```bash
-curl http://localhost:8080/
+curl http://localhost:8888/
 # {"status":"ok", "message": "v2"}
 ```
 
@@ -516,8 +528,8 @@ En cas de besoin, forcer la synchronisation depuis l'interface Argo CD ou avec `
 | pods Argo CD pas `Ready` | `kubectl get pods -n argocd`, vérifier les ressources |
 | Application `OutOfSync` | vérifier le dépôt GitHub, le chemin `manifests/playground`, puis synchroniser |
 | pod dans `dev` absent | vérifier `destination.namespace: dev` dans l'Application |
-| `404` sur `localhost:8080` | Ingress non appliqué ou mauvais port ; `kubectl get ingress -n dev` |
-| `curl localhost:8888` échoue | utiliser `localhost:8080` (mapping k3d) ou faire un `port-forward` |
+| `404` sur `localhost:8888` | Ingress non appliqué ou mauvais port ; `kubectl get ingress -n dev` |
+| `curl localhost:8888` échoue | vérifier le mapping `8888:80` (`05_create_dev_cluster.sh`) et que le port n'est pas déjà utilisé sur l'hôte |
 | changement Git non pris en compte | attendre ~45 s ou cliquer sur Sync ; vérifier `git push` |
 | `ImagePullBackOff` | vérifier `wil42/playground:v1` sur Docker Hub |
 
@@ -531,16 +543,76 @@ En cas de besoin, forcer la synchronisation depuis l'interface Argo CD ou avec `
 
 ## Bonus — GitLab
 
-> **État actuel :** le dossier `bonus/` existe (`bonus/confs/`, `bonus/scripts/`) mais ne contient que des `.gitkeep` — l'implémentation GitLab reste à faire.
+### Objectif
 
-Ce que le bonus doit démontrer :
+Héberger le dépôt GitOps dans un **GitLab local** déployé dans le cluster, et prouver que le cycle Argo CD `v1` → `v2` fonctionne toujours avec ce dépôt.
 
-- GitLab installé **localement** dans le cluster (namespace `gitlab`, Helm recommandé) ;
-- création d'un dépôt GitLab et push de code ;
-- Argo CD pointe vers ce dépôt **GitLab local** (et non GitHub) ;
-- le cycle `v1` → `v2` de la p3 fonctionne toujours.
+- GitLab est déployé dans le namespace **`gitlab`** (manifests YAML, sans Helm) ;
+- il est exposé par Traefik sur `http://gitlab.localhost:8888` ;
+- le dépôt GitOps local est `http://gitlab.localhost:8888/root/lmilando-iot-conf.git` ;
+- Argo CD lit ce dépôt par l'adresse **interne** au cluster : `http://gitlab.gitlab.svc.cluster.local/root/lmilando-iot-conf.git`.
 
-Le bonus n'est évalué que si **tout** le mandatory est parfait.
+### Architecture
+
+```
+k3d cluster dev-cluster (1 serveur, 2 agents)
+├── namespace argocd   → Argo CD (lit le dépôt GitLab via le DNS interne)
+├── namespace gitlab   → GitLab CE + PVC (config 1 Gi, data 20 Gi)
+│                        Service gitlab:80, Ingress gitlab.localhost
+└── namespace dev      → application playground (v1/v2)
+
+hôte
+├── http://localhost:8888/         → Traefik → Ingress → playground (app)
+└── http://gitlab.localhost:8888   → Traefik → Ingress → GitLab
+```
+
+### Structure de `bonus/`
+
+- **`bonus/confs/gitlab/`** : manifests GitLab (ConfigMap `gitlab-omnibus-config`, PVC, Deployment, Service, Ingress) ;
+- **`bonus/confs/repo/`** : contenu du dépôt GitLab local (`argocd/applications/playground.yaml`, `manifests/playground/`) ;
+- **`bonus/scripts/`** : `00`→`17` = base commune (Docker, kubectl, k3d, jq, cluster, Argo CD), `20`→`29` = GitLab et démonstration GitOps.
+
+### Scripts GitLab (`20` → `29`)
+
+| Script | Rôle |
+|---|---|
+| `20_add_gitlab_host.sh` | ajoute `127.0.0.1 gitlab.localhost` dans `/etc/hosts` |
+| `21_install_gitlab.sh` | crée le namespace `gitlab`, génère le mot de passe root (Secret `gitlab-root-password`) et applique `confs/gitlab/` |
+| `22_wait_gitlab.sh` | attend que GitLab soit prêt (premier démarrage long) et teste `/-/readiness` |
+| `23_show_gitlab_password.sh` | affiche le mot de passe root de GitLab |
+| `24_create_gitlab_token.sh` | crée un jeton personnel (API + write_repository), stocké dans `~/.gitlab-lab-token` (`600`) |
+| `25_create_gitlab_project.sh` | crée le projet public `root/lmilando-iot-conf` et vérifie la lecture anonyme |
+| `26_push_repo_to_gitlab.sh` | pousse `confs/repo/` dans le dépôt GitLab local |
+| `27_check_gitlab_from_argocd.sh` | vérifie que le pod `argocd-repo-server` joint le dépôt GitLab interne |
+| `28_bootstrap_app.sh` | applique l'Application Argo CD, attend `Synced/Healthy`, puis `curl http://localhost:8888/` |
+| `29_deploy_version.sh v1\|v2` | modifie l'image dans le dépôt GitLab, commit + push, mesure la synchro et vérifie la réponse |
+
+### Utilisation
+
+1. base : `00`, `01`, `02`, `03` (jq), `05`, `10`, `11`, `12`, `13`, `14`, `15`, `16`, `17` ;
+2. GitLab : `20`, `21`, `22`, `23` (mot de passe), puis `24`, `25`, `26` ;
+3. vérifier la liaison Argo CD → GitLab : `27` ;
+4. déployer l'application : `28` ;
+5. changer de version : `29_deploy_version.sh v2` (puis `v1` pour revenir).
+
+### Accès
+
+- **GitLab** : `http://gitlab.localhost:8888` — utilisateur `root`, mot de passe via `23_show_gitlab_password.sh` ;
+- **Application** : `http://localhost:8888/` → `{"status":"ok","message":"v1"}` puis `v2` ;
+- **Argo CD** : `https://localhost:8443` (tunnel `14_open_tunnel.sh`).
+
+### Ce que le bonus démontre à l'évaluateur
+
+- créer un dépôt dans GitLab et y ajouter du code : le dépôt `lmilando-iot-conf` et le push de `confs/repo/` ;
+- Argo CD utilise bien le dépôt **GitLab local** (repoURL interne), pas GitHub ;
+- le changement `v1` → `v2` par commit/push dans GitLab fonctionne toujours.
+
+### Sécurité et ressources
+
+- mot de passe root GitLab **généré aléatoirement** (Secret Kubernetes), jamais dans le dépôt ;
+- jeton GitLab stocké uniquement dans `~/.gitlab-lab-token` (`600`) ;
+- GitLab consomme beaucoup de ressources : `requests: 2.5 Gi`, `limit: 6 Gi`, PVC 1 Gi + 20 Gi ; le premier démarrage peut prendre 10 à 20 minutes ;
+- le bonus n'est évalué que si **tout** le mandatory est parfait.
 
 ---
 
@@ -553,6 +625,8 @@ Le bonus n'est évalué que si **tout** le mandatory est parfait.
 - Ne jamais ajouter un token au dépôt, même temporairement.
 - Le mot de passe admin d'Argo CD est lu depuis le Secret `argocd-initial-admin-secret` : il n'est jamais écrit dans un fichier versionné.
 - Le dépôt GitHub de configuration de la p3 est public : il ne contient que des manifests, aucun secret.
+- Le mot de passe root de GitLab (bonus) est généré aléatoirement et stocké dans le Secret `gitlab-root-password` ; il n'est jamais versionné.
+- Le jeton d'accès GitLab (bonus) est stocké uniquement dans `~/.gitlab-lab-token` (`600`), pas dans le dépôt.
 
 ---
 
@@ -563,4 +637,4 @@ Ce dépôt sera complété au fur et à mesure :
 - [x] p1 — Vagrant + K3s (serveur + agent)
 - [x] p2 — trois applications + Ingress
 - [x] p3 — K3d + Argo CD
-- [ ] bonus — GitLab
+- [x] bonus — GitLab

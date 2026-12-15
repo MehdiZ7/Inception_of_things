@@ -5,5 +5,5 @@ sudo k3d cluster create dev-cluster \
   --servers 1 \
   --agents 2 \
   --api-port 127.0.0.1:6550 \
-  --port "127.0.0.1:8080:80@loadbalancer" \
+  --port "127.0.0.1:8888:80@loadbalancer" \
   --wait

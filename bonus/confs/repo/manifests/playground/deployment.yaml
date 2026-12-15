@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wil-playground
+  labels:
+    app.kubernetes.io/name: playground
+    app.kubernetes.io/instance: playground
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: playground
+      app.kubernetes.io/instance: playground
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: playground
+        app.kubernetes.io/instance: playground
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: playground
+          image: wil42/playground:v1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8888
+              protocol: TCP
+          readinessProbe:
+              httpGet:
+                path: /
+                port: http
+              initialDelaySeconds: 2
+              periodSeconds: 5
+              timeoutSeconds: 2
+              failureThreshold: 3
+          livenessProbe:
+              httpGet:
+                path: /
+                port: http
+              initialDelaySeconds: 5
+              periodSeconds: 10
+              timeoutSeconds: 2
+              failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+

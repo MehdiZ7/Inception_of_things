@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitlab-omnibus-config
+  labels:
+    app.kubernetes.io/name: gitlab
+data:
+  # Contenu injecte dans la variable GITLAB_OMNIBUS_CONFIG (syntaxe Ruby de gitlab.rb).
+  # Il est relu a chaque demarrage du conteneur.
+  gitlab.rb: |
+    # URL publique 
+    external_url 'http://gitlab.localhost:8888'
+    nginx['listen_port'] = 80
+    nginx['listen_https'] = false
+
+    # Mot de passe root initial lu depuis un Secret Kubernetes 
+    gitlab_rails['initial_root_password'] = File.read('/run/secrets/gitlab/root-password').strip
+
+    # Autoriser les sondes Kubernetes (reseau des Pods K3s) a lire /-/readiness et /-/liveness
+    gitlab_rails['monitoring_whitelist'] = ['127.0.0.0/8', '10.42.0.0/16']
+
+    # Reglages "environnement a memoire limitee" 
+    puma['worker_processes'] = 0
+    sidekiq['concurrency'] = 10
+    prometheus_monitoring['enable'] = false
+    gitlab_rails['env'] = {
+      'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
+    }
+    gitaly['env'] = {
+      'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000',
+      'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2'
+    }
+    gitaly['configuration'] = {
+      concurrency: [
+        { 'rpc' => '/gitaly.SmartHTTPService/PostReceivePack', 'max_per_repo' => 3 },
+        { 'rpc' => '/gitaly.SSHService/SSHUploadPack', 'max_per_repo' => 3 }
+      ]
+    }
+
+    # Desactivation de fonctions
+    gitlab_kas['enable'] = false
+    gitlab_rails['usage_ping_enabled'] = false
+

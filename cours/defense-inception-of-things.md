@@ -3,7 +3,7 @@
 > Source : fiche de correction **42 EvalHub** — <https://www.42evalhub.com/spec/inception-of-things>
 > Objectif : répondre aux questions de l'évaluateur, montrer les bons objets, et expliquer chaque sortie sans hésiter.
 >
-> **État du dépôt** : `p1`, `p2` et `p3` sont présents ; `bonus/` ne contient que des `.gitkeep` (implémentation GitLab à faire).
+> **État du dépôt** : `p1`, `p2`, `p3` et `bonus` sont présents.
 
 ---
 
@@ -400,12 +400,12 @@ Attendu : `argocd` et `dev` en `Active`, et au moins un pod `Running` dans `dev`
 Le port-forward classique :
 
 ```bash
-kubectl port-forward svc/argocd-server -n argocd 8080:443
+kubectl port-forward svc/argocd-server -n argocd 8443:443
 ```
 
-Puis ouvrir `https://localhost:8080` dans le navigateur.
+Puis ouvrir `https://localhost:8443` dans le navigateur.
 
-> **Décryptage :** `port-forward` ouvre un tunnel local vers le Service `argocd-server` du namespace `argocd` ; le port local `8080` correspond au port `443` du Service. Ce n'est pas un Ingress : c'est un accès de secours pour l'administration.
+> **Décryptage :** `port-forward` ouvre un tunnel local vers le Service `argocd-server` du namespace `argocd` ; le port local `8443` correspond au port `443` du Service. Ce n'est pas un Ingress : c'est un accès de secours pour l'administration.
 
 Récupérer le mot de passe initial :
 
@@ -434,7 +434,7 @@ Vocabulaire à placer :
 curl http://localhost:8888/
 ```
 
-> **Dans notre p3**, le mapping k3d publié est `8080:80` (Traefik). L'accès direct est donc `curl http://localhost:8080/`, ou bien `kubectl -n dev port-forward svc/playground 8888:8888` puis `curl http://localhost:8888/`.
+> **Dans notre p3**, le mapping k3d publié est `8888:80` (Traefik). L'accès direct est donc `curl http://localhost:8888/`.
 
 Attendu :
 
@@ -442,7 +442,7 @@ Attendu :
 {"status":"ok", "message": "v1"}
 ```
 
-> **Pourquoi `localhost:8888` (ou `8080`) :** le port est publié par k3d depuis le cluster vers l'hôte ; l'application écoute sur `8888`.
+> **Pourquoi `localhost:8888` :** le port `8888` est publié par k3d depuis le cluster vers l'hôte ; l'application écoute sur `8888`.
 
 ### 7.5 Passer de v1 à v2 (la démonstration clé)
 
@@ -460,7 +460,7 @@ image: wil42/playground:v2
 curl http://localhost:8888/
 ```
 
-> Utilise le port qui correspond à ton accès : `8080` (mapping k3d) ou `8888` (`port-forward`).
+> L'accès direct est `http://localhost:8888/` (mapping k3d `8888:80`).
 
 Attendu :
 
@@ -489,7 +489,7 @@ Attendu :
 
 ## 8. Bonus — GitLab (uniquement si le mandatory est parfait)
 
-> ⚠️ **État actuel** : `bonus/` ne contient que des `.gitkeep` — rien n'est encore implémenté.
+> **Implémentation actuelle** : GitLab est déployé dans le namespace `gitlab` par des **manifests YAML** (`bonus/confs/gitlab/` : ConfigMap, PVC, Deployment, Service, Ingress), sans Helm. Il est exposé sur `http://gitlab.localhost:8888`. Le dépôt local est `root/lmilando-iot-conf`, et l'Application Argo CD utilise l'URL interne `http://gitlab.gitlab.svc.cluster.local/root/lmilando-iot-conf.git`. Les scripts `20`→`29` automatisent tout : ajout du host, installation, mot de passe, jeton, création du projet, push, vérification et changement de version (`29_deploy_version.sh v1|v2`).
 
 ### 8.1 Ce que l'évaluateur vérifie
 
@@ -503,13 +503,16 @@ Attendu :
 
 ### 8.2 Réponse modèle
 
-> « GitLab est installé localement dans le cluster, dans le namespace `gitlab`, via Helm. On crée un dépôt GitLab, on y pousse les manifests de l'application, puis on change la `repoURL` de l'Application Argo CD pour pointer vers GitLab. On refait le cycle v1 → v2 : commit, push, sync, vérification. »
+> « GitLab est déployé localement dans le cluster, dans le namespace `gitlab`, avec des manifests YAML : un ConfigMap de configuration Omnibus, deux PVC, un Deployment, un Service et un Ingress Traefik sur `gitlab.localhost`. Le mot de passe root est généré et stocké dans un Secret. On crée un dépôt GitLab public `root/lmilando-iot-conf`, on y pousse les manifests de l'application, et l'Application Argo CD pointe vers l'URL interne du Service GitLab (`http://gitlab.gitlab.svc.cluster.local/root/lmilando-iot-conf.git`). On refait le cycle v1 → v2 : commit, push, synchronisation, vérification avec `29_deploy_version.sh`. »
 
 ### 8.3 Points à savoir
 
-- GitLab est **lourd** : prévoir les ressources (souvent 4 Go+).
-- Le sujet autorise Helm : c'est le moyen recommandé.
-- Le dépôt GitLab est local : Argo CD doit pouvoir le joindre (URL interne du cluster).
+- GitLab est **lourd** : ~2.5 Gi de requests, 6 Gi de limite, PVC 1 Gi + 20 Gi ; premier démarrage long (10–20 min).
+- GitLab est exposé sur `http://gitlab.localhost:8888` (entrée `/etc/hosts` ajoutée par `20_add_gitlab_host.sh`).
+- Argo CD joint GitLab par le **DNS interne** (`gitlab.gitlab.svc.cluster.local`), pas par `localhost`.
+- Le dépôt GitLab est public : Argo CD le clone sans credentials.
+- Le mot de passe root est lu via `23_show_gitlab_password.sh` ; le jeton est dans `~/.gitlab-lab-token` (`600`).
+- Le changement de version se fait par `29_deploy_version.sh v2` (ou commit/push manuel dans `~/gitlab-repos/lmilando-iot-conf`).
 - Le bonus n'est évalué que si **tout** le mandatory est parfait.
 
 ---
