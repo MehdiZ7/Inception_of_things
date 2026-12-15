@@ -13,8 +13,8 @@
 - [Prérequis](#prérequis)
 - [Partie 1 — K3s & Vagrant](#partie-1--k3s--vagrant)
 - [Partie 2 — K3s & trois applications](#partie-2--k3s--trois-applications)
-- [Partie 3 — K3d & Argo CD](#partie-3--k3d--argo-cd-à-venir)
-- [Bonus — GitLab](#bonus--gitlab-à-venir)
+- [Partie 3 — K3d & Argo CD](#partie-3--k3d--argo-cd)
+- [Bonus — GitLab](#bonus--gitlab)
 - [Sécurité](#sécurité)
 
 ---
@@ -58,9 +58,33 @@ Le fil rouge : **tout est décrit par du code** (Vagrantfile, scripts, manifests
 │       ├── app2.yaml
 │       ├── app3.yaml
 │       └── ingress.yaml
-├── p3/                       # à venir
-├── bonus/                    # à venir
-└── cours/                    # notes de cours (hors rendu)
+├── p3/
+│   ├── confs/                  # copie du dépôt de configuration GitHub
+│   │   ├── README.md
+│   │   ├── argocd/
+│   │   │   └── applications/
+│   │   │       └── playground.yaml
+│   │   └── manifests/
+│   │       └── playground/
+│   │           ├── deployment.yaml
+│   │           ├── service.yaml
+│   │           └── ingress.yaml
+│   └── scripts/
+│       ├── 00_install_docker.sh
+│       ├── 01_install_kubectl.sh
+│       ├── 02_install_k3d.sh
+│       ├── 04_install_helm.sh
+│       ├── 05_create_dev_cluster.sh
+│       ├── 10_kubectl_check.sh
+│       ├── 11_install_argo_cd.sh
+│       ├── 12_launch_argo_cd.sh
+│       ├── 13_show_password.sh
+│       ├── 14_open_tunnel.sh
+│       ├── 15_test_tunnel.sh
+│       ├── 16_install_argocd_cli.sh
+│       └── 17_argocd_cli_test.sh
+├── bonus/                      # squelette (.gitkeep) — GitLab à venir
+└── cours/                      # notes de cours (hors rendu)
 ```
 
 Les dossiers `p1`, `p2` et `p3` (et `bonus`) sont à la **racine** du dépôt, comme demandé par le sujet. Chacun contient ses fichiers de configuration (`confs/`) et ses scripts (`scripts/`).
@@ -74,7 +98,13 @@ Les dossiers `p1`, `p2` et `p3` (et `bonus`) sont à la **racine** du dépôt, c
 - Une box Ubuntu : `bento/ubuntu-24.04`
 - De l'espace disque pour la box et les disques de VM (idéalement un espace scratch type `/goinfre`)
 
-Remarque : le projet ne nécessite **pas** `sudo`. Selon la machine, le stockage global de Vagrant (`VAGRANT_HOME`) doit pointer vers un disque suffisamment grand, car les box peuvent être volumineuses.
+Pour la **p3** (sur la machine de soutenance, sans Vagrant) :
+
+- **Docker** (prérequis de K3d)
+- **kubectl**, **k3d**, **Helm** (installés par les scripts `p3/scripts/`)
+- accès Internet : GitHub (dépôt public), Docker Hub (`wil42/playground`), releases Argo CD
+
+Remarque : la p1 et la p2 ne nécessitent **pas** `sudo`. Selon la machine, le stockage global de Vagrant (`VAGRANT_HOME`) doit pointer vers un disque suffisamment grand, car les box peuvent être volumineuses.
 
 ---
 
@@ -370,15 +400,147 @@ Depuis un navigateur, ajouter les entrées dans `/etc/hosts` de ton poste :
 
 ---
 
-## Partie 3 — K3d & Argo CD (à venir)
+## Partie 3 — K3d & Argo CD
 
-À compléter : installation de K3d, namespaces `argocd` et `dev`, dépôt GitHub public, déploiement **GitOps** avec Argo CD, changement de version `v1` → `v2`.
+### Objectif
+
+Déployer de façon **GitOps** l'application `playground` (`wil42/playground`, port `8888`) dans un cluster **K3d** :
+
+- cluster K3d `dev-cluster` (1 serveur, 2 agents) ;
+- namespaces **`argocd`** (Argo CD) et **`dev`** (application) ;
+- dépôt GitHub **public** contenant les manifests : [`roxanmlr/lmilando-iot-conf`](https://github.com/roxanmlr/lmilando-iot-conf) ;
+- **Argo CD** synchronise le dépôt vers le namespace `dev` ;
+- image Docker Hub `wil42/playground`, tags **`v1`** et **`v2`**.
+
+### Architecture
+
+```
+GitHub public : roxanmlr/lmilando-iot-conf
+├── argocd/applications/playground.yaml    # Application Argo CD
+└── manifests/playground/
+    ├── deployment.yaml                    # image wil42/playground:v1
+    ├── service.yaml                       # ClusterIP, port 8888
+    └── ingress.yaml                       # Traefik, route /
+             │
+             │  Argo CD lit le dépôt et synchronise (toutes les ~45 s)
+             ▼
+k3d cluster dev-cluster
+├── namespace argocd   → Argo CD (UI, controller, repo-server)
+└── namespace dev      → Deployment wil-playground, Service, Ingress
+                              │
+                mapping k3d 8080 → 80 (Traefik)
+                              ▼
+                  http://localhost:8080/
+```
+
+### Structure de `p3/`
+
+- **`p3/scripts/`** : scripts numérotés d'installation et de vérification ;
+- **`p3/confs/`** : copie des fichiers du dépôt de configuration GitHub (`argocd/applications/`, `manifests/playground/`).
+
+Le dépôt de configuration est la **source de vérité**. Il contient des manifests YAML bruts (pas de Helm) : Argo CD lit le dossier `manifests/playground`.
+
+### Scripts
+
+| Script | Rôle |
+|---|---|
+| `00_install_docker.sh` | installe Docker (prérequis de K3d) |
+| `01_install_kubectl.sh` | installe `kubectl` |
+| `02_install_k3d.sh` | installe `k3d` |
+| `04_install_helm.sh` | installe Helm via snap (outil annexe) |
+| `05_create_dev_cluster.sh` | crée le cluster `dev-cluster` (1 serveur, 2 agents, API 6550, mapping `8080:80`) |
+| `10_kubectl_check.sh` | vérifie le contexte, les nœuds, les namespaces et `kube-system` |
+| `11_install_argo_cd.sh` | crée le namespace `argocd`, règle la réconciliation à 45 s et installe Argo CD |
+| `12_launch_argo_cd.sh` | attend que les pods Argo CD soient prêts |
+| `13_show_password.sh` | affiche le mot de passe admin initial |
+| `14_open_tunnel.sh` | ouvre un `port-forward` `8443` → `443` vers `argocd-server` |
+| `15_test_tunnel.sh` | teste l'accès HTTPS à Argo CD |
+| `16_install_argocd_cli.sh` | installe le CLI `argocd` et se connecte |
+| `17_argocd_cli_test.sh` | vérifie la connexion CLI (`app list`, etc.) |
+
+### Utilisation
+
+1. lancer les scripts d'installation dans l'ordre : `00`, `01`, `02`, `04`, `05` ;
+2. vérifier le cluster : `10` ;
+3. installer et lancer Argo CD : `11`, `12`, puis `13` (mot de passe), `14` (tunnel), `15` (test) ;
+4. déclarer l'Application Argo CD :
+
+```bash
+kubectl apply -n argocd -f confs/argocd/applications/playground.yaml
+```
+
+L'Application pointe vers le dépôt GitHub, chemin `manifests/playground`, namespace `dev`, avec synchronisation automatique (`prune` + `selfHeal`).
+
+### Accès
+
+- **Argo CD** : `https://localhost:8443` après `14_open_tunnel.sh` (utilisateur `admin`, mot de passe donné par `13_show_password.sh`).
+- **Application** : le mapping k3d expose `8080` sur l'hôte → Traefik (80) → Ingress → Service `playground` (8888) → pod.
+
+```bash
+curl http://localhost:8080/
+# {"status":"ok", "message": "v1"}
+```
+
+Variante alignée sur l'exemple du sujet :
+
+```bash
+kubectl -n dev port-forward svc/playground 8888:8888
+curl http://localhost:8888/
+```
+
+### Passer de `v1` à `v2`
+
+1. dans le dépôt GitHub, modifier `manifests/playground/deployment.yaml` :
+
+```yaml
+image: wil42/playground:v2
+```
+
+2. `git commit` + `git push` ;
+3. Argo CD détecte le changement (réconciliation toutes les ~45 s) et synchronise automatiquement ;
+4. vérifier :
+
+```bash
+curl http://localhost:8080/
+# {"status":"ok", "message": "v2"}
+```
+
+En cas de besoin, forcer la synchronisation depuis l'interface Argo CD ou avec `argocd app sync playground`.
+
+### Dépannage de la p3
+
+| Symptôme | Piste |
+|---|---|
+| `k3d` absent | relancer `02_install_k3d.sh` ; Docker doit tourner |
+| cluster absent | `k3d cluster list` puis `05_create_dev_cluster.sh` |
+| pods Argo CD pas `Ready` | `kubectl get pods -n argocd`, vérifier les ressources |
+| Application `OutOfSync` | vérifier le dépôt GitHub, le chemin `manifests/playground`, puis synchroniser |
+| pod dans `dev` absent | vérifier `destination.namespace: dev` dans l'Application |
+| `404` sur `localhost:8080` | Ingress non appliqué ou mauvais port ; `kubectl get ingress -n dev` |
+| `curl localhost:8888` échoue | utiliser `localhost:8080` (mapping k3d) ou faire un `port-forward` |
+| changement Git non pris en compte | attendre ~45 s ou cliquer sur Sync ; vérifier `git push` |
+| `ImagePullBackOff` | vérifier `wil42/playground:v1` sur Docker Hub |
+
+### Sécurité de la p3
+
+- le dépôt GitHub est **public** (Argo CD doit le cloner sans identifiants) : il ne contient que des manifests, aucun secret ;
+- le mot de passe Argo CD est lu depuis le Secret `argocd-initial-admin-secret`, jamais stocké dans le dépôt ;
+- le kubeconfig k3d reste dans `~/.kube/config` sur la machine de soutenance.
 
 ---
 
-## Bonus — GitLab (à venir)
+## Bonus — GitLab
 
-À compléter : instance GitLab locale dans le cluster, namespace `gitlab`, intégration avec le déploiement GitOps.
+> **État actuel :** le dossier `bonus/` existe (`bonus/confs/`, `bonus/scripts/`) mais ne contient que des `.gitkeep` — l'implémentation GitLab reste à faire.
+
+Ce que le bonus doit démontrer :
+
+- GitLab installé **localement** dans le cluster (namespace `gitlab`, Helm recommandé) ;
+- création d'un dépôt GitLab et push de code ;
+- Argo CD pointe vers ce dépôt **GitLab local** (et non GitHub) ;
+- le cycle `v1` → `v2` de la p3 fonctionne toujours.
+
+Le bonus n'est évalué que si **tout** le mandatory est parfait.
 
 ---
 
@@ -389,6 +551,8 @@ Depuis un navigateur, ajouter les entrées dans `/etc/hosts` de ton poste :
 - `.vagrant/` contient l'UUID des VM et des clés privées locales : il n'est pas versionné.
 - Aucun mot de passe n'est utilisé pour SSH : uniquement des clés.
 - Ne jamais ajouter un token au dépôt, même temporairement.
+- Le mot de passe admin d'Argo CD est lu depuis le Secret `argocd-initial-admin-secret` : il n'est jamais écrit dans un fichier versionné.
+- Le dépôt GitHub de configuration de la p3 est public : il ne contient que des manifests, aucun secret.
 
 ---
 
@@ -398,5 +562,5 @@ Ce dépôt sera complété au fur et à mesure :
 
 - [x] p1 — Vagrant + K3s (serveur + agent)
 - [x] p2 — trois applications + Ingress
-- [ ] p3 — K3d + Argo CD
+- [x] p3 — K3d + Argo CD
 - [ ] bonus — GitLab
